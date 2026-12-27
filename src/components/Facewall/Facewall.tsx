@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { memo, useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import type { Employee } from '../../types';
 import type { CardShape } from '../../store/settings';
 import { gravatarUrlSized } from '../../utils/gravatar';
+import { getFeaturable, initials, splitRows } from '../../utils/wall';
 import styles from './Facewall.module.css';
 
 interface Props {
@@ -32,8 +34,17 @@ interface Selection {
   tileTop: number;
 }
 
-const NAV_H         = 44;
-const DEFAULT_COLOR = '#a855f7';
+interface Position {
+  left: number;
+  top: number;
+}
+
+const NAV_H            = 44;
+const DEFAULT_COLOR    = '#a855f7';
+const HIGHLIGHT_MS     = 1000;
+const PHOTO_TIMEOUT_MS = 10_000;
+const NO_TILE_RETRY_MS = 1000;
+const FAILED_RETRY_MS  = 5000;
 
 function hexToRgba(hex: string, alpha: number): string {
   const r = parseInt(hex.slice(1, 3), 16);
@@ -63,18 +74,34 @@ function calcNumRows(n: number): number {
   return 10;
 }
 
-function queryTilePos(email: string): { left: number; top: number } | null {
-  const all = Array.from(document.querySelectorAll(`[data-facewall-email="${email}"]`));
+function findTiles(id: number): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(`[data-facewall-id="${id}"]`));
+}
+
+/** Position of the on-screen tile closest to the horizontal center, if any. */
+function closestTilePos(tiles: HTMLElement[]): Position | null {
   const cx = window.innerWidth / 2;
   let bestDist = Infinity;
-  let result: { left: number; top: number } | null = null;
-  for (const el of all) {
-    const r = (el as HTMLElement).getBoundingClientRect();
+  let result: Position | null = null;
+  for (const el of tiles) {
+    const r = el.getBoundingClientRect();
     if (r.right < 0 || r.left > window.innerWidth) continue;
     const dist = Math.abs(r.left + r.width / 2 - cx);
     if (dist < bestDist) { bestDist = dist; result = { left: r.left, top: r.top }; }
   }
   return result;
+}
+
+/** Ids of employees with a tile centered outside the outermost 15% of the viewport. */
+function findCentralIds(): Set<number> {
+  const margin = window.innerWidth * 0.15;
+  const ids = new Set<number>();
+  for (const el of document.querySelectorAll<HTMLElement>('[data-facewall-id]')) {
+    const r = el.getBoundingClientRect();
+    const center = r.left + r.width / 2;
+    if (center >= margin && center <= window.innerWidth - margin) ids.add(Number(el.dataset.facewallId));
+  }
+  return ids;
 }
 
 // ── Clock overlay ─────────────────────────────────────────────────
@@ -97,7 +124,8 @@ function Clock() {
 }
 
 // ── Tile ──────────────────────────────────────────────────────────
-function Tile({
+// Memoized: phase changes re-render the wall, which can hold 20,000 tiles.
+const Tile = memo(function Tile({
   emp,
   size,
   faded,
@@ -109,12 +137,12 @@ function Tile({
   onClick?: (emp: Employee) => void;
 }) {
   const [imgLoaded, setImgLoaded] = useState(false);
-  const [imgError, setImgError]   = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = emp.gravatar ? gravatarUrlSized(emp.gravatar, size) : null;
 
   return (
     <div
-      data-facewall-email={emp.email}
+      data-facewall-id={emp.id}
       className={styles.tile}
       style={{
         width: size,
@@ -125,42 +153,44 @@ function Tile({
       }}
       onClick={() => onClick?.(emp)}
     >
-      {src && !imgError && (
+      {!src || src === failedSrc ? (
+        <div className={styles.tileInitials} style={{ fontSize: size * 0.32 }}>{initials(emp)}</div>
+      ) : (
         <img
           src={src}
           alt=""
           loading="lazy"
           style={{ opacity: imgLoaded ? 1 : 0, transition: 'opacity 0.4s' }}
           onLoad={() => setImgLoaded(true)}
-          onError={() => setImgError(true)}
+          onError={() => setFailedSrc(src)}
         />
       )}
     </div>
   );
-}
+});
 
 // ── Highlight ring ────────────────────────────────────────────────
 function HighlightRing({
-  email,
+  employeeId,
   tileSize,
   color,
 }: {
-  email: string;
+  employeeId: number;
   tileSize: number;
   color: string;
 }) {
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<Position | null>(null);
   const rafRef = useRef<number>(0);
 
   useEffect(() => {
+    const tiles = findTiles(employeeId);
     const update = () => {
-      const p = queryTilePos(email);
-      if (p) setPos(p);
+      setPos(closestTilePos(tiles));
       rafRef.current = requestAnimationFrame(update);
     };
     rafRef.current = requestAnimationFrame(update);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [email]);
+  }, [employeeId]);
 
   if (!pos) return null;
 
@@ -195,7 +225,7 @@ function FeaturedCard({
   sel: Selection;
   phase: 'lifting' | 'show' | 'dismiss';
   tileSize: number;
-  dismissPos: { left: number; top: number } | null;
+  dismissPos: Position | null;
   highlightColor: string;
   cardSize: number;
   showRole: boolean;
@@ -206,13 +236,12 @@ function FeaturedCard({
   const [arrived, setArrived] = useState(false);
 
   useEffect(() => {
-    setArrived(false);
-    let id1: number, id2: number;
-    id1 = requestAnimationFrame(() => {
+    let id2 = 0;
+    const id1 = requestAnimationFrame(() => {
       id2 = requestAnimationFrame(() => setArrived(true));
     });
     return () => { cancelAnimationFrame(id1); cancelAnimationFrame(id2); };
-  }, [sel.employee.email]);
+  }, []);
 
   const isLifting = phase === 'lifting';
   const isDismiss = phase === 'dismiss';
@@ -280,7 +309,7 @@ function FeaturedCard({
                   />
                 ) : (
                   <div className={`${styles.cardInitials} ${isCircle ? styles.cardInitialsCircle : ''}`}>
-                    {sel.employee.firstName[0]}{sel.employee.lastName[0]}
+                    {initials(sel.employee)}
                   </div>
                 )}
               </div>
@@ -329,27 +358,25 @@ function Facewall({
   navHidden = false,
 }: Props) {
   const [vh, setVh] = useState(window.innerHeight);
-  const [photoEmployees, setPhotoEmployees] = useState<Employee[]>([]);
+  const [vw, setVw] = useState(window.innerWidth);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [phase, setPhase]         = useState<Phase>('pause');
-  const [fadedEmail, setFadedEmail]  = useState<string | null>(null);
-  const [dismissPos, setDismissPos]  = useState<{ left: number; top: number } | null>(null);
+  const [fadedId, setFadedId]        = useState<number | null>(null);
+  const [dismissPos, setDismissPos]  = useState<Position | null>(null);
   const [isPaused, setIsPaused]      = useState(false);
 
   const timerRef      = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const queueRef      = useRef<Employee[]>([]);
-  const mountedRef    = useRef(true);
+  // Bumped whenever the current cycle is cancelled, so late photo probes are ignored
+  const cycleRef      = useRef(0);
+  const seenRef       = useRef(new Set<number>());
+  const failedRef     = useRef(new Set<number>());
   const durationRef   = useRef(featuredDurationSec * 1000);
   const tileSizeRef   = useRef(150);
-  const numRowsRef    = useRef(0);
-  const rowIndexRef   = useRef<Map<string, number>>(new Map());
   const isPausedRef   = useRef(false);
   const resumeFnRef   = useRef<(() => void) | null>(null);
-  const photoPoolRef  = useRef<Employee[]>([]);
 
   durationRef.current   = featuredDurationSec * 1000;
   isPausedRef.current   = isPaused;
-  photoPoolRef.current  = photoEmployees;
 
   // Timing refs so callbacks always see latest values without re-creating them
   const liftMsRef    = useRef(liftMs);    liftMsRef.current    = liftMs;
@@ -357,12 +384,7 @@ function Facewall({
   const pauseMsRef   = useRef(pauseMs);   pauseMsRef.current   = pauseMs;
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  useEffect(() => {
-    const h = () => setVh(window.innerHeight);
+    const h = () => { setVh(window.innerHeight); setVw(window.innerWidth); };
     window.addEventListener('resize', h);
     return () => window.removeEventListener('resize', h);
   }, []);
@@ -372,8 +394,8 @@ function Facewall({
     const onKey = (e: KeyboardEvent) => {
       if (
         e.code === 'Space' &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement)
+        !e.repeat &&
+        !(e.target instanceof Element && e.target.closest('a, button, input, textarea'))
       ) {
         e.preventDefault();
         setIsPaused(prev => !prev);
@@ -398,192 +420,158 @@ function Facewall({
     const nr = numRowsOverride > 0
       ? Math.min(numRowsOverride, n)
       : Math.min(calcNumRows(n), n);
-    const perRow   = Math.ceil(n / nr);
-    const shuffled = shuffle([...employees]);
-    const rows: Employee[][] = Array.from({ length: nr }, (_, r) =>
-      shuffled.slice(r * perRow, Math.min((r + 1) * perRow, n))
-    );
-    return { numRows: nr, rowData: rows };
+    return { numRows: nr, rowData: splitRows(shuffle(employees), nr) };
   }, [employees, numRowsOverride]);
 
   const tileSize      = numRows > 0 ? Math.floor((vh - (navHidden ? 0 : NAV_H)) / numRows) : 150;
   tileSizeRef.current = tileSize;
-  numRowsRef.current  = numRows;
 
-  useEffect(() => {
-    const map = new Map<string, number>();
-    rowData.forEach((row, ri) => row.forEach(emp => map.set(emp.email, ri)));
-    rowIndexRef.current = map;
-  }, [rowData]);
+  const featurableIds = useMemo(
+    () => new Set(getFeaturable(employees, excludedRoles).map((e) => e.id)),
+    [employees, excludedRoles]
+  );
 
-  // Excluded roles set (lowercased for case-insensitive matching)
-  const excludedRoleSet = useMemo(() => {
-    return new Set(
-      excludedRoles
-        .split('\n')
-        .map(r => r.trim().toLowerCase())
-        .filter(Boolean)
-    );
-  }, [excludedRoles]);
-
-  // ── Photo filtering ───────────────────────────────────────────────
-  // Skip the startup probe — at 10K employees it would fire 10K simultaneous
-  // HTTP requests. Instead, include anyone with a gravatar URL and let the
-  // browser's lazy-loading + per-tile onerror handler deal with broken images.
-  useEffect(() => {
-    if (!employees.length) return;
-    setPhotoEmployees(employees.filter((e) => !!e.gravatar));
-  }, [employees]);
+  // Prefer the middle rows, where the highlight ring is never cut off
+  const pool = useMemo(() => {
+    const featurable = (rows: Employee[][]) => rows.flat().filter((e) => featurableIds.has(e.id));
+    const middle = featurable(rowData.slice(1, -1));
+    return middle.length ? middle : featurable(rowData);
+  }, [rowData, featurableIds]);
 
   // ── Sequence controller ──────────────────────────────────────────
   const clear = useCallback(() => {
+    cycleRef.current++;
+    resumeFnRef.current = null;
     if (timerRef.current) clearTimeout(timerRef.current);
   }, []);
 
-  const showNext = useCallback((pool: Employee[], forceEmp?: Employee) => {
-    if (!mountedRef.current || !pool.length) return;
+  const showNext = useCallback(function next(forceEmp?: Employee) {
+    clear();
+    const cycle = cycleRef.current;
+    const schedule = (fn: () => void, ms: number) => {
+      timerRef.current = setTimeout(fn, ms);
+    };
 
-    const nr = numRowsRef.current;
-    const ts = tileSizeRef.current;
+    if (!forceEmp && isPausedRef.current) {
+      resumeFnRef.current = () => next();
+      return;
+    }
 
-    const fallback = () => ({
-      left: window.innerWidth  / 2 - ts / 2,
-      top:  window.innerHeight / 2 - ts / 2,
-    });
+    let emp = forceEmp;
+    if (!emp) {
+      const central    = findCentralIds();
+      const candidates = pool.filter((e) => central.has(e.id) && !failedRef.current.has(e.id));
+      if (!candidates.length) {
+        // Failed photos may be a temporary outage, so give them another chance
+        const hadFailures = failedRef.current.size > 0;
+        failedRef.current.clear();
+        schedule(() => next(), hadFailures ? FAILED_RETRY_MS : NO_TILE_RETRY_MS);
+        return;
+      }
+      let unseen = candidates.filter((e) => !seenRef.current.has(e.id));
+      if (!unseen.length) {
+        candidates.forEach((e) => seenRef.current.delete(e.id));
+        unseen = candidates;
+      }
+      emp = unseen[Math.floor(Math.random() * unseen.length)];
+    }
+    const employee = emp;
+    seenRef.current.add(employee.id);
 
-    // Shared dismiss → pause → next logic (extracted so pause can resume here)
-    const doDismiss = (emp: Employee, nextPool: Employee[]) => {
-      if (!mountedRef.current) return;
-      const dPos = queryTilePos(emp.email) ?? fallback();
-      setDismissPos(dPos);
-      setFadedEmail(null);
+    const tilePos = () => closestTilePos(findTiles(employee.id));
+    const tilePosOrCenter = () => tilePos() ?? {
+      left: window.innerWidth  / 2 - tileSizeRef.current / 2,
+      top:  window.innerHeight / 2 - tileSizeRef.current / 2,
+    };
+
+    const dismiss = () => {
+      setDismissPos(tilePosOrCenter());
+      setFadedId(null);
       setPhase('dismiss');
 
-      timerRef.current = setTimeout(() => {
-        if (!mountedRef.current) return;
+      schedule(() => {
         setSelection(null);
         setDismissPos(null);
         setPhase('pause');
-
-        timerRef.current = setTimeout(() => {
-          if (!mountedRef.current) return;
-          showNext(nextPool);
-        }, pauseMsRef.current);
+        schedule(() => next(), pauseMsRef.current);
       }, dismissMsRef.current);
     };
 
-    // Filter by excluded roles
-    const roleFiltered = excludedRoleSet.size > 0
-      ? pool.filter(emp => !excludedRoleSet.has((emp.role ?? '').toLowerCase()))
-      : pool;
+    const src   = gravatarUrlSized(employee.gravatar!, cardSize);
+    const probe = new Image();
 
-    // Exclude top/bottom rows
-    const middlePool = nr > 2
-      ? roleFiltered.filter(emp => {
-          const ri = rowIndexRef.current.get(emp.email) ?? 1;
-          return ri > 0 && ri < nr - 1;
-        })
-      : roleFiltered;
-    const activePool = middlePool.length ? middlePool : (roleFiltered.length ? roleFiltered : pool);
-
-    // Pick employee
-    let emp: Employee;
-    if (forceEmp) {
-      emp = forceEmp;
-    } else {
-      const activePoolEmails = new Set(activePool.map(e => e.email));
-      let q = queueRef.current.filter(e => activePoolEmails.has(e.email));
-      if (!q.length) q = shuffle([...activePool]);
-      emp = q.shift()!;
-      queueRef.current = q;
-    }
-
-    const src    = gravatarUrlSized(emp.gravatar!, cardSize);
-    const probe  = new Image();
+    const fail = () => {
+      if (cycleRef.current !== cycle) return;
+      failedRef.current.add(employee.id);
+      next();
+    };
 
     probe.onload = () => {
-      if (!mountedRef.current) return;
+      if (cycleRef.current !== cycle) return;
+      if (timerRef.current) clearTimeout(timerRef.current);
 
-      const initialPos = queryTilePos(emp.email) ?? fallback();
-
-      // Skip tiles in the outermost 15% of viewport width
-      const tileCenter = initialPos.left + ts / 2;
-      const edgeMargin = window.innerWidth * 0.15;
-      if (!forceEmp && (tileCenter < edgeMargin || tileCenter > window.innerWidth - edgeMargin)) {
-        showNext(pool);
+      // The tile may have scrolled away while its photo was loading
+      if (!forceEmp && !tilePos()) {
+        next();
         return;
       }
 
       // Phase 1: highlight
-      setFadedEmail(null);
+      const initialPos = tilePosOrCenter();
+      setFadedId(null);
       setDismissPos(null);
-      setSelection({ employee: emp, src, tileLeft: initialPos.left, tileTop: initialPos.top });
+      setSelection({ employee, src, tileLeft: initialPos.left, tileTop: initialPos.top });
       setPhase('highlight');
 
-      timerRef.current = setTimeout(() => {
-        if (!mountedRef.current) return;
-
+      schedule(() => {
         // Phase 2: lifting
-        const liftPos = queryTilePos(emp.email) ?? fallback();
-        setFadedEmail(emp.email);
-        setSelection({ employee: emp, src, tileLeft: liftPos.left, tileTop: liftPos.top });
+        const liftPos = tilePosOrCenter();
+        setFadedId(employee.id);
+        setSelection({ employee, src, tileLeft: liftPos.left, tileTop: liftPos.top });
         setPhase('lifting');
 
-        timerRef.current = setTimeout(() => {
-          if (!mountedRef.current) return;
-
+        schedule(() => {
           // Phase 3: show
           setPhase('show');
 
-          timerRef.current = setTimeout(() => {
-            if (!mountedRef.current) return;
-
+          schedule(() => {
             // Phase 4: dismiss (or store for resume if paused)
-            if (isPausedRef.current) {
-              resumeFnRef.current = () => doDismiss(emp, pool);
-              return;
-            }
-            doDismiss(emp, pool);
+            if (isPausedRef.current) resumeFnRef.current = dismiss;
+            else dismiss();
           }, durationRef.current);
         }, liftMsRef.current);
-      }, 1000); // HIGHLIGHT_MS
+      }, HIGHLIGHT_MS);
     };
 
-    probe.onerror = () => {
-      if (!mountedRef.current) return;
-      showNext(pool.filter((e) => e.email !== emp.email));
-    };
-
+    probe.onerror = fail;
+    schedule(fail, PHOTO_TIMEOUT_MS);
     probe.src = src;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [excludedRoleSet, cardSize]);
+  }, [clear, pool, cardSize]);
 
   // Click a tile to feature it immediately
   const handleTileClick = useCallback((emp: Employee) => {
-    if (!photoPoolRef.current.some(e => e.email === emp.email)) return;
-    isPausedRef.current = false;
-    resumeFnRef.current = null;
-    setIsPaused(false);
     clear();
+    isPausedRef.current = false;
+    setIsPaused(false);
     setSelection(null);
-    setFadedEmail(null);
+    setFadedId(null);
     setDismissPos(null);
     setPhase('pause');
-    timerRef.current = setTimeout(() => {
-      showNext(photoPoolRef.current, emp);
-    }, 50);
+    timerRef.current = setTimeout(() => showNext(emp), 50);
   }, [clear, showNext]);
 
   useEffect(() => {
-    if (!photoEmployees.length) return;
-    const t = setTimeout(() => showNext(photoEmployees), 800);
-    return () => { clearTimeout(t); clear(); };
-  }, [photoEmployees, showNext, clear]);
+    if (!pool.length) return;
+    timerRef.current = setTimeout(() => showNext(), 800);
+    return clear;
+  }, [pool, showNext, clear]);
 
   if (!rowData.length) {
     return (
       <div className={styles.root} style={{ background: bgColor }}>
-        <div style={{ color: '#aaa', padding: 60, textAlign: 'center' }}>Loading…</div>
+        <div className={styles.empty} role="status">
+          No employees found. Check the data source in <Link to="/settings">Settings</Link>.
+        </div>
       </div>
     );
   }
@@ -597,8 +585,11 @@ function Facewall({
       >
         {rowData.map((row, ri) => {
           const goLeft = ri % 2 === 0;
+          // Repeat short rows until one loop fills the viewport, so no gap scrolls into view.
           // One loop width includes trailing gap so -50% lands exactly at second copy
-          const oneLoop  = row.length * (tileSize + tileGap);
+          const rowWidth = row.length * (tileSize + tileGap);
+          const repeats  = Math.max(1, Math.ceil(vw / rowWidth));
+          const oneLoop  = rowWidth * repeats;
           const duration = oneLoop / scrollSpeed;
 
           return (
@@ -612,13 +603,13 @@ function Facewall({
                   animation: `${goLeft ? 'facewallScrollLeft' : 'facewallScrollRight'} ${duration}s linear infinite`,
                 }}
               >
-                {[...row, ...row].map((emp, i) => (
+                {Array.from({ length: repeats * 2 }, () => row).flat().map((emp, i) => (
                   <Tile
                     key={`${ri}-${i}`}
                     emp={emp}
                     size={tileSize}
-                    faded={emp.email === fadedEmail}
-                    onClick={handleTileClick}
+                    faded={emp.id === fadedId}
+                    onClick={featurableIds.has(emp.id) ? handleTileClick : undefined}
                   />
                 ))}
               </div>
@@ -630,7 +621,7 @@ function Facewall({
       {/* ── Highlight ring ────────────────────────────────── */}
       {selection && phase === 'highlight' && (
         <HighlightRing
-          email={selection.employee.email}
+          employeeId={selection.employee.id}
           tileSize={tileSize}
           color={highlightColor}
         />

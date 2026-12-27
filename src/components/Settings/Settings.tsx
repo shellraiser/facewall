@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { getSettings, saveSettings } from '../../store/settings';
+import { useEffect, useId, useRef, useState } from 'react';
+import { loadCustomEmployees } from '../../services/employees';
+import { testSlackConnection } from '../../services/slack';
+import { DEFAULTS, getSettings, RANGES, saveSettings } from '../../store/settings';
 import type { AppSettings, CardShape, DataSource } from '../../store/settings';
 import styles from './Settings.module.css';
 
@@ -8,10 +9,11 @@ type TestState = 'idle' | 'pending' | 'ok' | 'err';
 
 // ── Reusable controls ─────────────────────────────────────────────
 
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <button
       role="switch"
+      aria-label={label}
       aria-checked={checked}
       className={`${styles.toggle} ${checked ? styles.toggleOn : ''}`}
       onClick={() => onChange(!checked)}
@@ -38,25 +40,28 @@ function ToggleRow({
         <span className={styles.label}>{label}</span>
         {description && <span className={styles.toggleDesc}>{description}</span>}
       </div>
-      <Toggle checked={checked} onChange={onChange} />
+      <Toggle label={label} checked={checked} onChange={onChange} />
     </div>
   );
 }
 
 function SegmentedControl<T extends string>({
+  label,
   options,
   value,
   onChange,
 }: {
+  label: string;
   options: { value: T; label: string }[];
   value: T;
   onChange: (v: T) => void;
 }) {
   return (
-    <div className={styles.segmented}>
+    <div className={styles.segmented} role="group" aria-label={label}>
       {options.map(opt => (
         <button
           key={opt.value}
+          aria-pressed={value === opt.value}
           className={`${styles.segBtn} ${value === opt.value ? styles.segBtnActive : ''}`}
           onClick={() => onChange(opt.value)}
         >
@@ -78,18 +83,20 @@ function ColorRow({
   defaultValue: string;
   onChange: (v: string) => void;
 }) {
+  const id = useId();
   return (
     <div className={styles.colorRow}>
-      <label className={styles.label}>{label}</label>
+      <label htmlFor={id} className={styles.label}>{label}</label>
       <div className={styles.colorPickerRow}>
         <input
+          id={id}
           type="color"
           className={styles.colorInput}
           value={value}
           onChange={(e) => onChange(e.target.value)}
         />
         <span className={styles.colorValue}>{value}</span>
-        <button className={styles.testBtn} onClick={() => onChange(defaultValue)}>
+        <button className={styles.testBtn} aria-label={`Reset ${label}`} onClick={() => onChange(defaultValue)}>
           Reset
         </button>
       </div>
@@ -97,16 +104,62 @@ function ColorRow({
   );
 }
 
+function SliderRow({
+  label,
+  range: [min, max],
+  step,
+  value,
+  display,
+  ticks,
+  onChange,
+}: {
+  label: string;
+  range: readonly [number, number];
+  step: number;
+  value: number;
+  display: string;
+  ticks: string[];
+  onChange: (v: number) => void;
+}) {
+  const id = useId();
+  return (
+    <div className={styles.sliderRow}>
+      <div className={styles.sliderHeader}>
+        <label htmlFor={id} className={styles.label}>{label}</label>
+        <span className={styles.sliderValue}>{display}</span>
+      </div>
+      <input id={id} type="range" className={styles.slider} min={min} max={max} step={step}
+        value={value}
+        aria-valuetext={display}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <div className={styles.sliderTicks}>{ticks.map((t) => <span key={t}>{t}</span>)}</div>
+    </div>
+  );
+}
+
+function TestStatus({ state, message }: { state: TestState; message: string }) {
+  return (
+    <div role="status">
+      {state !== 'idle' && state !== 'pending' && (
+        <div className={`${styles.status} ${state === 'ok' ? styles.ok : styles.err}`}>{message}</div>
+      )}
+    </div>
+  );
+}
+
 // ── Main component ────────────────────────────────────────────────
 
 function Settings() {
-  const navigate = useNavigate();
+  const urlId = useId();
+  const rolesId = useId();
+  const urlTestRef = useRef(0); // ignores results for a URL that has since been edited
   const [s, setS] = useState<AppSettings>(getSettings);
   const [urlTest, setUrlTest]       = useState<TestState>('idle');
   const [urlTestMsg, setUrlTestMsg] = useState('');
   const [slackTest, setSlackTest]       = useState<TestState>('idle');
   const [slackTestMsg, setSlackTestMsg] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saved' | 'failed'>('idle');
 
   useEffect(() => {
     saveSettings(s);
@@ -116,41 +169,36 @@ function Settings() {
     setS((prev) => ({ ...prev, [key]: value }));
 
   const handleSave = () => {
-    saveSettings(s);
-    setSaved(true);
-    setTimeout(() => {
-      setSaved(false);
-      navigate('/');
-      window.location.href = window.location.origin + import.meta.env.BASE_URL;
-    }, 1200);
+    if (!saveSettings(s)) {
+      setSaveState('failed');
+      return;
+    }
+    setSaveState('saved');
+    setTimeout(() => window.location.assign(import.meta.env.BASE_URL), 1200);
   };
 
   const testCustomUrl = async () => {
-    if (!s.customUrl) return;
+    const test = ++urlTestRef.current;
     setUrlTest('pending');
-    setUrlTestMsg('');
+    let state: TestState = 'ok';
+    let message: string;
     try {
-      const res = await fetch(s.customUrl);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      const count = json?.users?.length ?? 0;
-      if (!Array.isArray(json?.users)) throw new Error('Expected { users: [...] }');
-      setUrlTest('ok');
-      setUrlTestMsg(`✓ Connected — ${count} user${count !== 1 ? 's' : ''} found`);
+      const { length } = await loadCustomEmployees(s.customUrl);
+      if (!length) throw new Error('Connected, but no users were found');
+      message = `✓ Connected — ${length} user${length !== 1 ? 's' : ''} found`;
     } catch (e) {
-      setUrlTest('err');
-      setUrlTestMsg(`✗ ${e instanceof Error ? e.message : String(e)}`);
+      state = 'err';
+      message = `✗ ${e instanceof Error ? e.message : String(e)}`;
     }
+    if (test !== urlTestRef.current) return;
+    setUrlTest(state);
+    setUrlTestMsg(message);
   };
 
   const testSlack = async () => {
     setSlackTest('pending');
-    setSlackTestMsg('');
     try {
-      const res = await fetch('/api/slack/api.test');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (!json.ok) throw new Error(json.error ?? 'Slack returned ok: false');
+      await testSlackConnection();
       setSlackTest('ok');
       setSlackTestMsg('✓ Connected to Slack workspace');
     } catch (e) {
@@ -196,46 +244,35 @@ function Settings() {
           </div>
 
           {s.dataSource === 'demo' && (
-            <div className={styles.subField}>
-              <label className={styles.label}>Number of users</label>
-              <div className={styles.sliderRow}>
-                <div className={styles.sliderHeader}>
-                  <span />
-                  <span className={styles.sliderValue}>{s.demoUserCount}</span>
-                </div>
-                <input type="range" className={styles.slider} min={10} max={1000} step={10}
-                  value={s.demoUserCount}
-                  onChange={(e) => set('demoUserCount', Number(e.target.value))}
-                />
-                <div className={styles.sliderTicks}><span>10</span><span>250</span><span>500</span><span>1000</span></div>
-              </div>
-            </div>
+            <SliderRow label="Number of users" range={RANGES.demoUserCount} step={10}
+              value={s.demoUserCount}
+              display={String(s.demoUserCount)}
+              ticks={['10', '250', '500', '1000']}
+              onChange={(v) => set('demoUserCount', v)}
+            />
           )}
 
           {s.dataSource === 'url' && (
             <div className={styles.subField}>
-              <label className={styles.label}>Endpoint URL</label>
+              <label htmlFor={urlId} className={styles.label}>Endpoint URL</label>
               <div className={styles.inputRow}>
                 <input
                   className={styles.input}
+                  id={urlId}
                   type="url"
                   placeholder="https://your-org.example.com/api/employees"
                   value={s.customUrl}
-                  onChange={(e) => { set('customUrl', e.target.value); setUrlTest('idle'); }}
+                  onChange={(e) => { set('customUrl', e.target.value); setUrlTest('idle'); urlTestRef.current++; }}
                 />
                 <button className={styles.testBtn} onClick={testCustomUrl}
                   disabled={!s.customUrl || urlTest === 'pending'}>
                   {urlTest === 'pending' ? 'Testing…' : 'Test'}
                 </button>
               </div>
-              {urlTest !== 'idle' && (
-                <div className={`${styles.status} ${urlTest === 'ok' ? styles.ok : urlTest === 'err' ? styles.err : styles.pending}`}>
-                  {urlTestMsg}
-                </div>
-              )}
+              <TestStatus state={urlTest} message={urlTestMsg} />
               <div className={styles.info}>
                 The endpoint must return JSON in this shape and support CORS:<br />
-                <code>{'{ "users": [{ "email", "firstName", "lastName", "role" }] }'}</code>
+                <code>{'{ "users": [{ "email": "…", "firstName": "…", "lastName": "…", "role": "…" }] }'}</code>
               </div>
             </div>
           )}
@@ -248,18 +285,14 @@ function Settings() {
                   {slackTest === 'pending' ? 'Testing…' : 'Test Slack connection'}
                 </button>
               </div>
-              {slackTest !== 'idle' && (
-                <div className={`${styles.status} ${slackTest === 'ok' ? styles.ok : slackTest === 'err' ? styles.err : styles.pending}`}>
-                  {slackTestMsg}
-                </div>
-              )}
+              <TestStatus state={slackTest} message={slackTestMsg} />
               <div className={styles.info}>
                 Slack requires a server-side proxy so your token stays private.<br /><br />
                 <strong>Setup:</strong><br />
                 1. Create a Slack app at <a href="https://api.slack.com/apps" target="_blank" rel="noreferrer">api.slack.com/apps</a><br />
                 2. Add OAuth scope: <code>users:read</code><br />
                 3. Install to your workspace, copy the <code>xoxb-…</code> Bot Token<br />
-                4. Add to <code>.env</code> in this project:<br />
+                4. Add to <code>.env.local</code> in this project:<br />
                 &nbsp;&nbsp;<code>SLACK_TOKEN=xoxb-your-token-here</code><br />
                 5. Restart <code>npm run dev</code> — the proxy handles the rest.
               </div>
@@ -271,98 +304,67 @@ function Settings() {
         <div className={styles.card}>
           <p className={styles.cardTitle}>Display</p>
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Featured card duration</label>
-              <span className={styles.sliderValue}>{s.featuredDurationSec}s</span>
-            </div>
-            <input type="range" className={styles.slider} min={3} max={15} step={1}
-              value={s.featuredDurationSec}
-              onChange={(e) => set('featuredDurationSec', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>3s</span><span>9s</span><span>15s</span></div>
-          </div>
+          <SliderRow label="Featured card duration" range={RANGES.featuredDurationSec} step={1}
+            value={s.featuredDurationSec}
+            display={`${s.featuredDurationSec}s`}
+            ticks={['3s', '9s', '15s']}
+            onChange={(v) => set('featuredDurationSec', v)}
+          />
 
           <hr className={styles.divider} />
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Scroll speed</label>
-              <span className={styles.sliderValue}>
-                {s.scrollSpeed <= 5 ? 'Very slow' : s.scrollSpeed <= 12 ? 'Slow' : s.scrollSpeed <= 20 ? 'Medium' : 'Fast'}
-              </span>
-            </div>
-            <input type="range" className={styles.slider} min={2} max={40} step={2}
-              value={s.scrollSpeed}
-              onChange={(e) => set('scrollSpeed', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>Very slow</span><span>Medium</span><span>Fast</span></div>
-          </div>
+          <SliderRow label="Scroll speed" range={RANGES.scrollSpeed} step={2}
+            value={s.scrollSpeed}
+            display={s.scrollSpeed <= 5 ? 'Very slow' : s.scrollSpeed <= 12 ? 'Slow' : s.scrollSpeed <= 20 ? 'Medium' : 'Fast'}
+            ticks={['Very slow', 'Medium', 'Fast']}
+            onChange={(v) => set('scrollSpeed', v)}
+          />
 
           <hr className={styles.divider} />
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Number of rows</label>
-              <span className={styles.sliderValue}>{s.numRowsOverride === 0 ? 'Auto' : s.numRowsOverride}</span>
-            </div>
-            <input type="range" className={styles.slider} min={0} max={50} step={1}
-              value={s.numRowsOverride}
-              onChange={(e) => set('numRowsOverride', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>Auto</span><span>10</span><span>25</span><span>50</span></div>
-          </div>
+          <SliderRow label="Number of rows" range={RANGES.numRowsOverride} step={1}
+            value={s.numRowsOverride}
+            display={s.numRowsOverride === 0 ? 'Auto' : String(s.numRowsOverride)}
+            ticks={['Auto', '10', '25', '50']}
+            onChange={(v) => set('numRowsOverride', v)}
+          />
 
           <hr className={styles.divider} />
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Tile gap</label>
-              <span className={styles.sliderValue}>{s.tileGap}px</span>
-            </div>
-            <input type="range" className={styles.slider} min={0} max={20} step={1}
-              value={s.tileGap}
-              onChange={(e) => set('tileGap', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>0px</span><span>10px</span><span>20px</span></div>
-          </div>
+          <SliderRow label="Tile gap" range={RANGES.tileGap} step={1}
+            value={s.tileGap}
+            display={`${s.tileGap}px`}
+            ticks={['0px', '10px', '20px']}
+            onChange={(v) => set('tileGap', v)}
+          />
 
           <hr className={styles.divider} />
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Pause between features</label>
-              <span className={styles.sliderValue}>{msToSec(s.pauseMs)}</span>
-            </div>
-            <input type="range" className={styles.slider} min={0} max={3000} step={100}
-              value={s.pauseMs}
-              onChange={(e) => set('pauseMs', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>0s</span><span>1.5s</span><span>3s</span></div>
-          </div>
+          <SliderRow label="Pause between features" range={RANGES.pauseMs} step={100}
+            value={s.pauseMs}
+            display={msToSec(s.pauseMs)}
+            ticks={['0s', '1.5s', '3s']}
+            onChange={(v) => set('pauseMs', v)}
+          />
         </div>
 
         {/* ── Card style ────────────────────────────────── */}
         <div className={styles.card}>
           <p className={styles.cardTitle}>Card Style</p>
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Card size</label>
-              <span className={styles.sliderValue}>{s.cardSize}px</span>
-            </div>
-            <input type="range" className={styles.slider} min={150} max={500} step={25}
-              value={s.cardSize}
-              onChange={(e) => set('cardSize', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>150px</span><span>325px</span><span>500px</span></div>
-          </div>
+          <SliderRow label="Card size" range={RANGES.cardSize} step={25}
+            value={s.cardSize}
+            display={`${s.cardSize}px`}
+            ticks={['150px', '325px', '500px']}
+            onChange={(v) => set('cardSize', v)}
+          />
 
           <hr className={styles.divider} />
 
           <div className={styles.settingRow}>
-            <label className={styles.label}>Photo shape</label>
+            <span className={styles.label}>Photo shape</span>
             <SegmentedControl<CardShape>
+              label="Photo shape"
               options={[
                 { value: 'rounded', label: 'Rounded' },
                 { value: 'circle',  label: 'Circle'  },
@@ -386,31 +388,21 @@ function Settings() {
         <div className={styles.card}>
           <p className={styles.cardTitle}>Animation</p>
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Lift speed</label>
-              <span className={styles.sliderValue}>{msToSec(s.liftMs)}</span>
-            </div>
-            <input type="range" className={styles.slider} min={300} max={2000} step={100}
-              value={s.liftMs}
-              onChange={(e) => set('liftMs', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>0.3s</span><span>1.2s</span><span>2s</span></div>
-          </div>
+          <SliderRow label="Lift speed" range={RANGES.liftMs} step={100}
+            value={s.liftMs}
+            display={msToSec(s.liftMs)}
+            ticks={['0.3s', '1.2s', '2s']}
+            onChange={(v) => set('liftMs', v)}
+          />
 
           <hr className={styles.divider} />
 
-          <div className={styles.sliderRow}>
-            <div className={styles.sliderHeader}>
-              <label className={styles.label}>Dismiss speed</label>
-              <span className={styles.sliderValue}>{msToSec(s.dismissMs)}</span>
-            </div>
-            <input type="range" className={styles.slider} min={300} max={2000} step={100}
-              value={s.dismissMs}
-              onChange={(e) => set('dismissMs', Number(e.target.value))}
-            />
-            <div className={styles.sliderTicks}><span>0.3s</span><span>1.2s</span><span>2s</span></div>
-          </div>
+          <SliderRow label="Dismiss speed" range={RANGES.dismissMs} step={100}
+            value={s.dismissMs}
+            display={msToSec(s.dismissMs)}
+            ticks={['0.3s', '1.2s', '2s']}
+            onChange={(v) => set('dismissMs', v)}
+          />
         </div>
 
         {/* ── Appearance ────────────────────────────────── */}
@@ -441,7 +433,7 @@ function Settings() {
           <ColorRow
             label="Highlight color"
             value={s.highlightColor}
-            defaultValue="#a855f7"
+            defaultValue={DEFAULTS.highlightColor}
             onChange={(v) => set('highlightColor', v)}
           />
 
@@ -450,7 +442,7 @@ function Settings() {
           <ColorRow
             label="Nav bar color"
             value={s.navColor}
-            defaultValue="#0f172a"
+            defaultValue={DEFAULTS.navColor}
             onChange={(v) => set('navColor', v)}
           />
 
@@ -459,7 +451,7 @@ function Settings() {
           <ColorRow
             label="Background color"
             value={s.bgColor}
-            defaultValue="#1a2535"
+            defaultValue={DEFAULTS.bgColor}
             onChange={(v) => set('bgColor', v)}
           />
         </div>
@@ -469,11 +461,12 @@ function Settings() {
           <p className={styles.cardTitle}>Filtering</p>
 
           <div className={styles.subField}>
-            <label className={styles.label}>Exclude by role</label>
+            <label htmlFor={rolesId} className={styles.label}>Exclude by role</label>
             <p className={styles.filterDesc}>
               Employees with these roles won't be featured. One role per line, case-insensitive.
             </p>
             <textarea
+              id={rolesId}
               className={styles.textarea}
               value={s.excludedRoles}
               onChange={(e) => set('excludedRoles', e.target.value)}
@@ -485,27 +478,15 @@ function Settings() {
         </div>
 
         {/* ── Actions ───────────────────────────────────── */}
-        {saved ? (
-          <div className={styles.savedBanner}>✓ Saved — reloading…</div>
+        {saveState === 'failed' && (
+          <div role="alert" className={`${styles.status} ${styles.err}`}>
+            This browser blocked saving settings. Allow site storage and try again.
+          </div>
+        )}
+        {saveState === 'saved' ? (
+          <div role="status" className={styles.savedBanner}>✓ Saved — reloading…</div>
         ) : (
-          <button
-            onClick={handleSave}
-            style={{
-              padding: '14px',
-              background: '#3b82f6',
-              color: '#fff',
-              border: 'none',
-              borderRadius: '10px',
-              fontSize: '1em',
-              fontWeight: '700',
-              cursor: 'pointer',
-              transition: 'background 0.15s',
-            }}
-            onMouseOver={(e) => (e.currentTarget.style.background = '#2563eb')}
-            onMouseOut={(e)  => (e.currentTarget.style.background = '#3b82f6')}
-          >
-            Save &amp; Reload
-          </button>
+          <button className={styles.saveBtn} onClick={handleSave}>Save &amp; Reload</button>
         )}
       </div>
     </div>

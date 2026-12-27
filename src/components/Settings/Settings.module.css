@@ -21,7 +21,7 @@
 
 .subheading {
   font-size: 0.9em;
-  color: #888;
+  color: #666;
   margin: 0;
 }
 
@@ -41,7 +41,7 @@
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #888;
+  color: #666;
   margin: 0;
 }
 
@@ -167,7 +167,7 @@
 
 .status.ok {
   background: #f0fdf4;
-  color: #16a34a;
+  color: #15803d;
 }
 
 .status.err {
@@ -196,7 +196,7 @@
 .sliderValue {
   font-size: 0.85em;
   font-weight: 600;
-  color: #3b82f6;
+  color: #2563eb;
 }
 
 .slider {
@@ -209,7 +209,7 @@
   display: flex;
   justify-content: space-between;
   font-size: 0.75em;
-  color: #aaa;
+  color: #666;
 }
 
 /* ── Divider ──────────────────────────────────────────── */
@@ -240,7 +240,7 @@
 }
 
 .info a {
-  color: #3b82f6;
+  color: #2563eb;
   text-decoration: none;
 }
 
@@ -296,7 +296,7 @@
 
 .toggleDesc {
   font-size: 0.8em;
-  color: #888;
+  color: #666;
   line-height: 1.4;
 }
 
@@ -373,7 +373,7 @@
 /* ── Filtering ────────────────────────────────────────── */
 .filterDesc {
   font-size: 0.82em;
-  color: #888;
+  color: #666;
   margin: 0;
   line-height: 1.5;
 }
@@ -398,6 +398,22 @@
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
 }
 
+.saveBtn {
+  padding: 14px;
+  background: #2563eb;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-size: 1em;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.saveBtn:hover {
+  background: #1d4ed8;
+}
+
 /* ── Save banner ──────────────────────────────────────── */
 .savedBanner {
   display: flex;
@@ -410,7 +426,7 @@
   border-radius: 10px;
   font-size: 0.9em;
   font-weight: 600;
-  color: #16a34a;
+  color: #15803d;
   animation: fadeIn 0.2s ease;
 }
 
