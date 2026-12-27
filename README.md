@@ -18,8 +18,7 @@ It's designed to run on a lobby display, a TV in the office, or any screen where
 
 ### Prerequisites
 
-- Node.js 18 or later
-- npm 9 or later
+- Node.js 22.12 or later
 
 ### Install & Run
 
@@ -38,12 +37,19 @@ The app runs at `http://localhost:5173/facewall/` by default (Vite will pick ano
 npm run build
 ```
 
-Output goes to `dist/`. Deploy to any static host — Nginx, GitHub Pages, S3, Vercel, Netlify, etc. The app is served under the `/facewall/` base path. To change it, update the `base` field in `vite.config.ts`.
+Output goes to `dist/`. Deploy to any static host — Nginx, GitHub Pages, S3, Vercel, Netlify, etc. Configure the host to serve `index.html` for unknown paths, so opening `/facewall/settings` directly works. The app is served under the `/facewall/` base path. To change it, update the `base` field in `vite.config.ts`.
 
 ### Preview the Production Build Locally
 
 ```bash
 npm run preview
+```
+
+### Check Your Changes
+
+```bash
+npm run lint
+npm test
 ```
 
 ---
@@ -54,7 +60,7 @@ Configure your data source in **Settings → Profile Data Source**.
 
 ### Demo (randomuser.me)
 
-The default mode. Fetches real random profile photos from [randomuser.me](https://randomuser.me) — great for testing and demos. You can choose how many users to load (10–100).
+The default mode. Fetches real random profile photos from [randomuser.me](https://randomuser.me) — great for testing and demos. You can choose how many users to load (10–1000).
 
 ### Custom JSON URL
 
@@ -73,7 +79,7 @@ Point the app at any HTTP endpoint that returns JSON in this shape:
 }
 ```
 
-The endpoint must be reachable from the browser and support CORS. Photos are loaded from Gravatar using each user's email address. Use the **Test** button in Settings to verify connectivity before saving.
+The endpoint must be reachable from the browser and support CORS. Photos are loaded from Gravatar using each user's email address; people without a photo appear as initials and are not featured. Use the **Test** button in Settings to verify connectivity before saving.
 
 ### Slack Workspace
 
@@ -82,13 +88,15 @@ Pull real profile photos and names directly from your Slack workspace via a loca
 **Setup:**
 
 1. Go to [api.slack.com/apps](https://api.slack.com/apps) and create a new Slack app.
-2. Under **OAuth & Permissions**, add the `users:read` and `users:read.email` Bot Token Scopes.
+2. Under **OAuth & Permissions**, add the `users:read` Bot Token Scope.
 3. Install the app to your workspace and copy the `xoxb-…` Bot Token.
-4. Create a `.env` file in the project root:
+4. Create a `.env.local` file in the project root (Git ignores it):
    ```
    SLACK_TOKEN=xoxb-your-token-here
    ```
-5. Restart `npm run dev` — the Vite dev server proxies `/api/slack/*` requests automatically.
+5. Restart `npm run dev` — the Vite dev server proxies `/api/slack/users.list` requests automatically.
+
+The proxy only runs in the dev server. A production build needs your own backend endpoint; see `.env.example`.
 
 Only members with a custom profile photo are shown. Bots and deactivated accounts are excluded automatically.
 
@@ -109,15 +117,15 @@ When a person is selected for the spotlight:
 3. **Wobble** — the card settles into place with a left-right 3D wobble effect and a colored glow outline that matches your highlight color.
 4. **Dismiss** — the card flies back to where the tile currently sits (which may have scrolled) and the tile fades back in seamlessly.
 
-Selection is intentional: only employees in the middle rows are chosen (never top or bottom edge rows), and tiles too close to the left or right edge of the screen are skipped — so the highlight ring is always clearly visible.
+Selection is intentional: employees in the middle rows are preferred over the top and bottom edge rows, and tiles too close to the left or right edge of the screen are skipped — so the highlight ring is always clearly visible.
 
 ### Click to Feature
 
-Click any tile on the wall to immediately feature that person, bypassing the automatic cycle.
+Click any tile on the wall to immediately feature that person, bypassing the automatic cycle. People without a photo or with an excluded role can't be featured.
 
 ### Pause / Resume
 
-Press **Space** to pause the cycle at any time. The featured card stays visible indefinitely until you press Space again. A pill-shaped badge in the top-right corner indicates when the wall is paused.
+Press **Space** to pause the cycle at any time. The featured card stays visible indefinitely until you press Space again; if no card is showing, no new one appears. The rows keep scrolling. A pill-shaped badge in the top-right corner indicates when the wall is paused.
 
 ### Clock Overlay
 
@@ -125,7 +133,7 @@ An optional clock in the bottom-center of the screen shows the current time in l
 
 ### Kiosk Mode
 
-Hides the navigation bar without requiring the browser to enter full screen — useful for Raspberry Pi installations, dedicated lobby TVs, or embedded iframe displays.
+Hides the navigation bar without requiring the browser to enter full screen — useful for Raspberry Pi installations, dedicated lobby TVs, or embedded iframe displays. To get back to Settings, open `/facewall/settings` directly.
 
 ### Full Screen
 
@@ -143,7 +151,7 @@ All settings are saved automatically to `localStorage` in the current browser. C
 |---|---|---|
 | Featured card duration | How long the featured card stays visible | 5s |
 | Scroll speed | How fast the rows scroll (px/sec) | 8 |
-| Number of rows | Auto-calculate or force a specific count (1–7) | Auto |
+| Number of rows | Auto-calculate or force a specific count (1–50) | Auto |
 | Tile gap | Spacing between tiles in pixels | 0px |
 | Pause between features | Gap between one cycle ending and the next beginning | 0.7s |
 
@@ -212,10 +220,10 @@ src/
 ├── store/
 │   └── settings.ts        # AppSettings type, defaults, localStorage read/write
 ├── utils/
-│   └── gravatar.ts        # Gravatar URL helpers
+│   ├── gravatar.ts        # Gravatar URL helpers
+│   └── wall.ts            # Row splitting and who can be featured
 ├── types.ts               # Employee and related types
-├── App.tsx                # Router shell, employee loading, layout
-└── config.ts              # Static config (company name, legacy defaults)
+└── App.tsx                # Router shell, employee loading, layout
 ```
 
 ---
