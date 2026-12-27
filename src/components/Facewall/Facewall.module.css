@@ -39,6 +39,26 @@
   display: block;
 }
 
+.tileInitials {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  color: #9fb0c6;
+  user-select: none;
+}
+
+.empty {
+  padding: 120px 24px;
+  text-align: center;
+  color: #d5dbe5;
+}
+
+.empty a {
+  color: #93c5fd;
+}
+
 /* ── Highlight ring ────────────────────────────────────── */
 .highlightRing {
   position: fixed;
