@@ -1,31 +1,40 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import type { Employee } from './types';
 import { loadEmployees } from './services/employees';
 import { getSettings } from './store/settings';
 import Navigation from './components/Navigation/Navigation';
 import Facewall from './components/Facewall/Facewall';
 import Settings from './components/Settings/Settings';
-import config from './config';
+
+interface LoadResult {
+  source: string; // the settings this was loaded for; a mismatch means it is out of date
+  employees: Employee[];
+  error: string | null;
+}
 
 function AppShell() {
   const location = useLocation();
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<LoadResult | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const isWallRoute = location.pathname === '/';
   const settings = getSettings();
+  const { dataSource, customUrl, demoUserCount } = settings;
+  const source = JSON.stringify([dataSource, customUrl, demoUserCount]);
 
+  // Only the wall needs employees, so a broken source never blocks the Settings page
   useEffect(() => {
-    setLoading(true);
-    setError(null);
-    loadEmployees(settings)
-      .then(setEmployees)
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // runs once on mount; settings changes trigger a full page reload via Settings.tsx
+    if (!isWallRoute) return;
+    let cancelled = false;
+    const finish = (r: Omit<LoadResult, 'source'>) => {
+      if (!cancelled) setResult({ source, ...r });
+    };
+    loadEmployees({ dataSource, customUrl, demoUserCount })
+      .then((employees) => finish({ employees, error: null }))
+      .catch((e) => finish({ employees: [], error: String(e) }));
+    return () => { cancelled = true; };
+  }, [isWallRoute, source, dataSource, customUrl, demoUserCount]);
 
   useEffect(() => {
     const handler = () => setIsFullscreen(!!document.fullscreenElement);
@@ -33,19 +42,19 @@ function AppShell() {
     return () => document.removeEventListener('fullscreenchange', handler);
   }, []);
 
-  const isWallRoute = location.pathname === '/';
   const navHidden = (isFullscreen || settings.kioskMode) && isWallRoute;
 
-  if (loading) {
+  if (isWallRoute && result?.source !== source) {
     return (
       <div
+        role="status"
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           height: '100vh',
-          background: config.styles.background,
-          color: `rgb(${config.styles.colorRgb})`,
+          background: '#445560',
+          color: '#fff',
           fontSize: '1.2em',
         }}
       >
@@ -54,9 +63,10 @@ function AppShell() {
     );
   }
 
-  if (error) {
+  if (isWallRoute && result?.error) {
     return (
       <div
+        role="alert"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -71,10 +81,10 @@ function AppShell() {
         }}
       >
         <strong style={{ fontSize: '1.1em' }}>Failed to load employees</strong>
-        <code style={{ fontSize: '0.85em', color: '#aaa', maxWidth: 480 }}>{error}</code>
-        <a href="/facewall/settings" style={{ color: '#3b82f6', marginTop: 8 }}>
+        <code style={{ fontSize: '0.85em', color: '#aaa', maxWidth: 480 }}>{result.error}</code>
+        <Link to="/settings" style={{ color: '#60a5fa', marginTop: 8 }}>
           Go to Settings →
-        </a>
+        </Link>
       </div>
     );
   }
@@ -87,7 +97,7 @@ function AppShell() {
           path="/"
           element={
             <Facewall
-              employees={employees}
+              employees={result?.employees ?? []}
               featuredDurationSec={settings.featuredDurationSec}
               scrollSpeed={settings.scrollSpeed}
               highlightColor={settings.highlightColor}
@@ -115,7 +125,7 @@ function AppShell() {
 
 function App() {
   return (
-    <BrowserRouter basename="/facewall">
+    <BrowserRouter basename={import.meta.env.BASE_URL}>
       <AppShell />
     </BrowserRouter>
   );

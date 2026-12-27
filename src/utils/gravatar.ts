@@ -7,8 +7,9 @@ export function gravatarUrl(email: string, defaultImage: '404' | 'blank' = '404'
 
 export function gravatarUrlSized(baseUrl: string, size: number, cacheBust?: number): string {
   // Non-Gravatar URLs (e.g. randomuser.me) are returned as-is
-  if (!baseUrl.includes('gravatar.com')) return baseUrl;
+  if (!URL.canParse(baseUrl)) return baseUrl;
   const url = new URL(baseUrl);
+  if (!/(^|\.)gravatar\.com$/.test(url.hostname)) return baseUrl;
   url.searchParams.set('s', String(size));
   if (cacheBust !== undefined) {
     url.searchParams.set('_', String(cacheBust));

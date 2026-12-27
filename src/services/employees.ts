@@ -1,4 +1,4 @@
-import type { Employee, UserJson } from '../types';
+import type { Employee } from '../types';
 import { gravatarUrl } from '../utils/gravatar';
 import { loadSlackEmployees } from './slack';
 import type { AppSettings } from '../store/settings';
@@ -25,7 +25,7 @@ async function loadFromRandomUser(count: number): Promise<Employee[]> {
   if (!res.ok) throw new Error('Failed to fetch demo users from randomuser.me');
   const data: { results: RandomUserResult[] } = await res.json();
   return data.results.map((u, i) => ({
-    id: i + 1,
+    id: i,
     email: u.email,
     firstName: u.name.first,
     lastName: u.name.last,
@@ -34,25 +34,43 @@ async function loadFromRandomUser(count: number): Promise<Employee[]> {
   }));
 }
 
-function parseCustomJson(data: UserJson, showShame: boolean): Employee[] {
-  const defaultImage = showShame ? 'blank' : '404';
-  return data.users.map((u) => ({
-    ...u,
-    role: u.role ?? `${u.firstName} ${u.lastName}`,
-    gravatar: gravatarUrl(u.email, defaultImage),
-  }));
+const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+export function parseCustomJson(data: unknown, showShame = false): Employee[] {
+  const users = (data as { users?: unknown } | null)?.users;
+  if (!Array.isArray(users)) throw new Error('Expected JSON in the shape { "users": [...] }');
+
+  return users
+    .map((u) => ({
+      email: text(u?.email),
+      firstName: text(u?.firstName),
+      lastName: text(u?.lastName),
+      role: text(u?.role) || undefined,
+    }))
+    .filter((u) => u.email || u.firstName || u.lastName)
+    .map((u, id) => ({
+      ...u,
+      id,
+      gravatar: u.email ? gravatarUrl(u.email, showShame ? 'blank' : '404') : undefined,
+    }));
 }
 
-export async function loadEmployees(settings: AppSettings): Promise<Employee[]> {
+// Errors leave out the URL: it may carry a key, and they are shown on a public display.
+export async function loadCustomEmployees(url: string, showShame = false): Promise<Employee[]> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Employee request failed: HTTP ${res.status}`);
+  return parseCustomJson(await res.json(), showShame);
+}
+
+export async function loadEmployees(
+  settings: Pick<AppSettings, 'dataSource' | 'customUrl' | 'demoUserCount'>
+): Promise<Employee[]> {
   const showShame = new URLSearchParams(window.location.search).get('shame') !== null;
 
   switch (settings.dataSource) {
     case 'url': {
       if (!settings.customUrl) throw new Error('No custom URL configured.');
-      const res = await fetch(settings.customUrl);
-      if (!res.ok) throw new Error(`Failed to load from ${settings.customUrl}: HTTP ${res.status}`);
-      const data: UserJson = await res.json();
-      return parseCustomJson(data, showShame);
+      return loadCustomEmployees(settings.customUrl, showShame);
     }
 
     case 'slack':

@@ -1,5 +1,5 @@
 export interface Employee {
-  id?: number;
+  id: number;
   createdAt?: number;
   email: string;
   firstName: string;
@@ -15,8 +15,4 @@ export interface HighScore {
   correct: number;
   total: number;
   date: number;
-}
-
-export interface UserJson {
-  users: Omit<Employee, 'gravatar'>[];
 }
