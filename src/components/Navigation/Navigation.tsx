@@ -60,6 +60,7 @@ function Navigation({ hidden = false, navColor }: Props) {
 
   return (
     <nav
+      inert={hidden}
       className={`${styles.nav} ${hidden ? styles.hidden : ''}`}
       style={navColor ? { background: hexToRgba(navColor, 0.92) } : undefined}
     >
