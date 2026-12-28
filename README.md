@@ -1,149 +1,81 @@
 # Facewall
 
-A modern, animated employee photo wall built with React, TypeScript, and Vite. Inspired by the original [HubSpot Facewall](https://github.com/HubSpot/facewall) open-source project, this version is a ground-up rewrite designed for today's web, featuring smooth animations, rich customization, multiple data sources, and a polished settings UI.
+Facewall turns a lobby TV or office screen into a scrolling team photo wall. It brings one teammate at a time to the center so visitors can match a face to a name and role.
 
-![Facewall preview](docs/preview.png)
+![Facewall showing Lio Vale, Principal Engineer, on a card over five rows of avatars](docs/preview.png)
 
----
+*The featured card stays up for five seconds by default. Both screenshots use fictional profiles and original illustrated avatars.*
 
-## What It Does
+## Run locally
 
-Facewall displays your team's photos as rows of continuously scrolling tiles. Periodically, one person is selected, highlighted with a glowing ring, and lifted from the wall to a featured card in the center of the screen — complete with their name, role, and a 3D wobble animation. The card then flies back to its tile and the cycle continues.
-
-It's designed to run on a lobby display, a TV in the office, or any screen where you want a living, breathing view of your team.
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js 22.12 or later
-
-### Install & Run
+Use Node.js 22.12+ on the 22.x line, or Node.js 24 or later, with npm.
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/shellraiser/facewall.git
 cd facewall
-npm install
-npm run dev
+npm ci
+npm run dev -- --host 127.0.0.1
 ```
 
-The app runs at `http://localhost:5173/facewall/` by default (Vite will pick another port if 5173 is in use).
+Open the URL Vite prints, usually `http://127.0.0.1:5173/facewall/`. A fresh checkout loads 50 demo profiles from randomuser.me. This needs internet access and shows public photos. You can try the wall without a Slack account.
 
-### Build for Production
+### Try a team introduction
 
-```bash
-npm run build
-```
+1. Click a photo. A ring follows the tile before the card opens.
+2. Press **Space** while the card is up. The card stays in place while the rows keep moving.
+3. Press **Space** again to resume the cycle. Choose **Full Screen** to hide the navigation bar.
 
-Output goes to `dist/`. Deploy to any static host — Nginx, GitHub Pages, S3, Vercel, Netlify, etc. Configure the host to serve `index.html` for unknown paths, so opening `/facewall/settings` directly works. The app is served under the `/facewall/` base path. To change it, update the `base` field in `vite.config.ts`.
+![Five rows of scrolling avatars with a purple ring around Lio’s tile in the middle row](docs/wall.png)
 
-### Preview the Production Build Locally
+*The highlighted tile opens into the card shown above.*
 
-```bash
-npm run preview
-```
+## Choose a profile source
 
-### Check Your Changes
-
-```bash
-npm run lint
-npm test
-```
-
----
-
-## Data Sources
-
-Configure your data source in **Settings → Profile Data Source**.
+Open **Settings → Profile Data Source**. Changes are saved in this browser. Use **Save & Reload** to return to the wall. If the source fails, open `/facewall/settings` directly.
 
 ### Demo (randomuser.me)
 
-The default mode. Fetches real random profile photos from [randomuser.me](https://randomuser.me) — great for testing and demos. You can choose how many users to load (10–1000).
+Choose 10 to 1,000 profiles. Facewall assigns sample roles to the photos and names it receives.
 
 ### Custom JSON URL
 
-Point the app at any HTTP endpoint that returns JSON in this shape:
+For a local example, save this as `public/team.json` in the checkout.
 
 ```json
 {
   "users": [
-    {
-      "email": "jane@example.com",
-      "firstName": "Jane",
-      "lastName": "Smith",
-      "role": "Engineering Manager"
-    }
+    { "firstName": "Lio", "lastName": "Vale", "role": "Principal Engineer" },
+    { "firstName": "Mira", "lastName": "Brook", "role": "Designer" }
   ]
 }
 ```
 
-The endpoint must be reachable from the browser and support CORS. Photos are loaded from Gravatar using each user's email address; people without a photo appear as initials and are not featured. Use the **Test** button in Settings to verify connectivity before saving.
+Choose **Custom JSON URL**, enter `/facewall/team.json` and click **Test**. You should see **2 users found**. After **Save & Reload**, the wall shows **LV** and **MB**. These entries have no email, so they show initials and skip the featured card.
+
+For photos, add an `email` field to each entry. Facewall requests a Gravatar using a hash of that address. A failed image load falls back to initials. If you host JSON on another origin, allow the wall to read it with CORS.
+
+Keep real directories and secrets out of `public/`. Vite copies those files into the production build. Remove the example before publishing.
 
 ### Slack Workspace
 
-Pull real profile photos and names directly from your Slack workspace via a local server-side proxy, so your Bot Token never touches the browser.
+1. Create a Slack app. Add the `users:read` bot scope under **OAuth & Permissions** and install it in your workspace.
+2. Set `SLACK_TOKEN` to the bot token in the project’s Git-ignored `.env.local`. Keep the token out of all `VITE_` variables.
+3. Restart the dev server, select **Slack Workspace**, then use **Test Slack connection** and **Save & Reload**.
 
-**Setup:**
+The dev server adds the token to requests for `/api/slack/users.list`. Keep the server private because clients can read the returned profiles. A static build needs a separate backend for this route. See [.env.example](.env.example).
 
-1. Go to [api.slack.com/apps](https://api.slack.com/apps) and create a new Slack app.
-2. Under **OAuth & Permissions**, add the `users:read` Bot Token Scope.
-3. Install the app to your workspace and copy the `xoxb-…` Bot Token.
-4. Create a `.env.local` file in the project root (Git ignores it):
-   ```
-   SLACK_TOKEN=xoxb-your-token-here
-   ```
-5. Restart `npm run dev` — the Vite dev server proxies `/api/slack/users.list` requests automatically.
+Facewall skips bots, deactivated accounts and members without a custom photo.
 
-The proxy only runs in the dev server. A production build needs your own backend endpoint; see `.env.example`.
+## Display controls
 
-Only members with a custom profile photo are shown. Bots and deactivated accounts are excluded automatically.
-
----
-
-## Features
-
-### Animated Photo Wall
-
-Employees are shuffled into rows that scroll continuously, alternating direction (odd rows go left, even rows go right). The number of rows is calculated automatically based on your team size, or you can set it manually. Tiles are clickable and support a configurable gap between them.
-
-### Featured Card Cycle
-
-When a person is selected for the spotlight:
-
-1. **Highlight** — a pulsing glow ring tracks their tile as it scrolls across the screen, following it in real time via `requestAnimationFrame`.
-2. **Lift** — the card flies from the tile's current on-screen position to the center, flipping in with a `rotateY` animation and a blurred backdrop.
-3. **Wobble** — the card settles into place with a left-right 3D wobble effect and a colored glow outline that matches your highlight color.
-4. **Dismiss** — the card flies back to where the tile currently sits (which may have scrolled) and the tile fades back in seamlessly.
-
-Selection is intentional: employees in the middle rows are preferred over the top and bottom edge rows, and tiles too close to the left or right edge of the screen are skipped — so the highlight ring is always clearly visible.
-
-### Click to Feature
-
-Click any tile on the wall to immediately feature that person, bypassing the automatic cycle. People without a photo or with an excluded role can't be featured.
-
-### Pause / Resume
-
-Press **Space** to pause the cycle at any time. The featured card stays visible indefinitely until you press Space again; if no card is showing, no new one appears. The rows keep scrolling. A pill-shaped badge in the top-right corner indicates when the wall is paused.
-
-### Clock Overlay
-
-An optional clock in the bottom-center of the screen shows the current time in large light numerals with the full date below it. Ideal for lobby and waiting room displays.
-
-### Kiosk Mode
-
-Hides the navigation bar without requiring the browser to enter full screen — useful for Raspberry Pi installations, dedicated lobby TVs, or embedded iframe displays. To get back to Settings, open `/facewall/settings` directly.
-
-### Full Screen
-
-The Full Screen button in the navigation bar enters native browser full screen. The nav bar hides automatically so nothing overlaps the wall. The tile rows expand to fill the full viewport height.
-
----
+| Goal | Control |
+|---|---|
+| Feature someone | Click a photo with an allowed role, or wait for the automatic cycle. |
+| Hold a card | Press **Space** to pause or resume. |
+| Show the time and date | Turn on **Show clock** in Settings. |
+| Hide navigation on a TV | Turn on **Kiosk mode**. Open `/facewall/settings` to turn it off. |
 
 ## Settings
-
-All settings are saved automatically to `localStorage` in the current browser. Click **Save & Reload** to apply them and return to the wall.
 
 ### Display
 
@@ -189,45 +121,17 @@ All settings are saved automatically to `localStorage` in the current browser. C
 
 Enter role names (one per line) to exclude employees with those roles from ever being featured. Matching is case-insensitive. Excluded employees still appear in the scrolling wall — they just won't be selected for the spotlight.
 
----
+## Build and check
 
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Framework | React 19 |
-| Language | TypeScript 6 |
-| Build tool | Vite 8 |
-| Routing | React Router 7 |
-| Styling | CSS Modules |
-| Photos | Gravatar / randomuser.me / Slack API |
-
-No external UI component libraries. No global state management. All animations are pure CSS transitions and `@keyframes` driven by React state — no animation libraries.
-
----
-
-## Project Structure
-
-```
-src/
-├── components/
-│   ├── Facewall/          # Wall, featured card, highlight ring, clock, pause badge
-│   ├── Navigation/        # Top nav bar with full screen toggle
-│   └── Settings/          # Settings page — all controls and data source config
-├── services/
-│   ├── employees.ts       # Data loading (demo / custom URL / Slack)
-│   └── slack.ts           # Slack API pagination and profile mapping
-├── store/
-│   └── settings.ts        # AppSettings type, defaults, localStorage read/write
-├── utils/
-│   ├── gravatar.ts        # Gravatar URL helpers
-│   └── wall.ts            # Row splitting and who can be featured
-├── types.ts               # Employee and related types
-└── App.tsx                # Router shell, employee loading, layout
+```bash
+npm run lint -- --max-warnings=0
+npm test
+npm run build
+npm run preview -- --host 127.0.0.1
 ```
 
----
+Open the preview URL Vite prints. Serve the contents of `dist/` under `/facewall/`. Route unknown paths under that prefix to `/facewall/index.html` so a direct visit to `/facewall/settings` works. To change the prefix, edit `base` in [vite.config.ts](vite.config.ts) and rebuild.
 
-## Credits
+## About
 
-Inspired by the original **[HubSpot Facewall](https://github.com/HubSpot/facewall)** — an open-source project that pioneered the scrolling employee photo wall as a fun office display. This project is a modern TypeScript rewrite built from scratch, with a new architecture, animation system, and feature set, but the core concept of a living facewall belongs to the HubSpot team.
+Built with React 19, TypeScript and Vite. Inspired by [HubSpot Facewall](https://github.com/HubSpot/facewall).
